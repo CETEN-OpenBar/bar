@@ -3,18 +3,13 @@ package models
 import (
 	"bar/autogen"
 	"encoding/json"
-
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-type (
-	Refill struct {
-		PrivateID      primitive.ObjectID `bson:"_id,omitempty" json:"-"`
-		autogen.Refill `bson:",inline"`
+type Refill struct {
+	autogen.Refill
 
-		CreatedAt int64 `bson:"created_at" json:"created_at"`
-	}
-)
+	CreatedAt int64 `json:"created_at"`
+}
 
 // ToJSON converts the model to JSON
 func (o *Refill) ToJSON() []byte {

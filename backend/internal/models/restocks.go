@@ -3,16 +3,11 @@ package models
 import (
 	"bar/autogen"
 	"encoding/json"
-
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-type (
-	Restock struct {
-		PrivateID       primitive.ObjectID `bson:"_id,omitempty" json:"-"`
-		autogen.Restock `bson:",inline"`
-	}
-)
+type Restock struct {
+	autogen.Restock
+}
 
 // ToJSON converts the model to JSON
 func (o *Restock) ToJSON() []byte {

@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (GET /remote-refills/status)
@@ -120,18 +119,18 @@ func (s *Server) processRefillPayment(c context.Context, r *models.RemoteRefill,
 		},
 	}
 
-	_, err := s.DBackend.WithTransaction(c, func(ctx mongo.SessionContext) (interface{}, error) {
-		
+	err := s.DBackend.WithTransaction(c, func(ctx context.Context) error {
+
 		// Update the remote refill atomically
 		updated, err := s.DBackend.UpdateRemoteRefillStateAtomic(ctx, r, autogen.RemoteRefillProcessed)
 
 		if err != nil {
-			return nil, errors.New("failed to update refill state")
-		} 
+			return errors.New("failed to update refill state")
+		}
 
 		// The refill was already validated
 		if !updated {
-			return nil, errors.New("refill state changed during processing")
+			return errors.New("refill state changed during processing")
 		}
 
 		// If the state was updated, we can proceed to the transaction
@@ -141,29 +140,29 @@ func (s *Server) processRefillPayment(c context.Context, r *models.RemoteRefill,
 		r.OrderId = &orderId
 		err = s.DBackend.UpdateRemoteRefill(ctx, r)
 		if err != nil {
-			return nil, errors.New("failed to update remote refill")
+			return errors.New("failed to update remote refill")
 		}
 
 		// Create the transaction
 		err = s.DBackend.CreateRefill(ctx, refill)
 		if err != nil {
-			return nil, errors.New("failed to create refill")
+			return errors.New("failed to create refill")
 		}
 
 		// Update user balance
 		user, err := s.DBackend.GetAccount(ctx, r.AccountId.String())
 		if err != nil {
-			return nil, errors.New("could not get user account")
+			return errors.New("could not get user account")
 		}
 
 		user.Balance += int64(r.Amount)
 
 		err = s.DBackend.UpdateAccount(ctx, user)
 		if err != nil {
-			return nil, errors.New("failed to update account")
+			return errors.New("failed to update account")
 		}
 
-		return nil, nil
+		return nil
 	})
 
 	if err != nil {

@@ -3,18 +3,13 @@ package models
 import (
 	"bar/autogen"
 	"encoding/json"
-
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-type (
-	CarouselImage struct {
-		PrivateID             primitive.ObjectID `bson:"_id,omitempty" json:"-"`
-		autogen.CarouselImage `bson:",inline"`
+type CarouselImage struct {
+	autogen.CarouselImage
 
-		CreatedAt int64 `bson:"created_at" json:"created_at"`
-	}
-)
+	CreatedAt int64 `json:"created_at"`
+}
 
 // ToJSON converts the model to JSON
 func (o *CarouselImage) ToJSON() []byte {

@@ -1,20 +1,30 @@
 version: '3.7'
-services: 
-  mariadb:
-    image: mariadb
+
+services:
+  mongo:
+    image: mongo:7
     restart: always
     ports:
-      - 3306:3306
+      - 27017:27017
     environment:
-      MYSQL_ROOT_PASSWORD: qwerty
+      MONGO_INITDB_DATABASE: bar
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
 
-  phpmyadmin:
-    image: phpmyadmin/phpmyadmin:latest
+  postgres:
+    image: postgres:16-alpine
+    restart: always
     ports:
-      - 8000:80
+      - 5432:5432
     environment:
-      - PMA_ARBITRARY=1
-      - PMA_HOST=mariadb
-      - UPLOAD_LIMIT=300M
-    depends_on:
-      - mariadb
+      POSTGRES_USER: bar
+      POSTGRES_PASSWORD: bar
+      POSTGRES_DB: bar
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bar -d bar"]
+      interval: 3s
+      timeout: 5s
+      retries: 10

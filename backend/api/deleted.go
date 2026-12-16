@@ -2,11 +2,12 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/storage"
+	"errors"
 
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (GET /deleted/accounts)
@@ -70,7 +71,7 @@ func (s *Server) DeleteAccount(c echo.Context, accountId autogen.UUID) error {
 
 	err = s.DBackend.DeleteAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		logrus.Error(err)
@@ -95,7 +96,7 @@ func (s *Server) RestoreDeletedAccount(c echo.Context, accountId autogen.UUID) e
 
 	err = s.DBackend.UnMarkDeleteAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		logrus.Error(err)
@@ -161,7 +162,7 @@ func (s *Server) DeleteCarouselImage(c echo.Context, imageId autogen.UUID) error
 
 	err = s.DBackend.DeleteCarouselImage(c.Request().Context(), imageId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorImageNotFound(c)
 		}
 		logrus.Error(err)
@@ -192,7 +193,7 @@ func (s *Server) RestoreDeletedCarouselImage(c echo.Context, imageId autogen.UUI
 
 	err = s.DBackend.UnMarkDeleteCarouselImage(c.Request().Context(), imageId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorImageNotFound(c)
 		}
 		logrus.Error(err)
@@ -258,7 +259,7 @@ func (s *Server) DeleteCarouselText(c echo.Context, textId autogen.UUID) error {
 
 	err = s.DBackend.DeleteCarouselText(c.Request().Context(), textId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorTextNotFound(c)
 		}
 		logrus.Error(err)
@@ -283,7 +284,7 @@ func (s *Server) RestoreDeletedCarouselText(c echo.Context, textId autogen.UUID)
 
 	err = s.DBackend.UnMarkDeleteCarouselText(c.Request().Context(), textId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorTextNotFound(c)
 		}
 		logrus.Error(err)
@@ -348,7 +349,7 @@ func (s *Server) DeleteCategory(c echo.Context, categoryId autogen.UUID) error {
 
 	err = s.DBackend.DeleteCategory(c.Request().Context(), categoryId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorItemNotFound(c)
 		}
 		logrus.Error(err)
@@ -379,7 +380,7 @@ func (s *Server) RestoreDeletedCategory(c echo.Context, categoryId autogen.UUID)
 
 	err = s.DBackend.UnMarkDeleteCategory(c.Request().Context(), categoryId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorItemNotFound(c)
 		}
 		logrus.Error(err)
@@ -445,7 +446,7 @@ func (s *Server) DeleteItem(c echo.Context, itemId autogen.UUID) error {
 
 	err = s.DBackend.DeleteItem(c.Request().Context(), itemId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorItemNotFound(c)
 		}
 		logrus.Error(err)
@@ -476,7 +477,7 @@ func (s *Server) RestoreDeletedItem(c echo.Context, itemId autogen.UUID) error {
 
 	err = s.DBackend.UnMarkDeleteItem(c.Request().Context(), itemId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorItemNotFound(c)
 		}
 		logrus.Error(err)
@@ -542,7 +543,7 @@ func (s *Server) DeleteRefill(c echo.Context, refillId autogen.UUID) error {
 
 	err = s.DBackend.DeleteRefill(c.Request().Context(), refillId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorRefillNotFound(c)
 		}
 		logrus.Error(err)
@@ -609,7 +610,7 @@ func (s *Server) DeleteStarring(c echo.Context, starringId autogen.UUID) error {
 
 	err = s.DBackend.DeleteStarring(c.Request().Context(), starringId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorRefillNotFound(c)
 		}
 		logrus.Error(err)
@@ -634,7 +635,7 @@ func (s *Server) RestoreDeletedRefill(c echo.Context, refillId autogen.UUID) err
 
 	err = s.DBackend.UnMarkDeleteRefill(c.Request().Context(), refillId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorRefillNotFound(c)
 		}
 		logrus.Error(err)
@@ -658,7 +659,7 @@ func (s *Server) RestoreDeletedStarring(c echo.Context, starringId autogen.UUID)
 
 	err = s.DBackend.UnMarkDeleteStarring(c.Request().Context(), starringId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorStarringNotFound(c)
 		}
 		logrus.Error(err)
@@ -724,7 +725,7 @@ func (s *Server) DeleteTransaction(c echo.Context, transactionId autogen.UUID) e
 
 	err = s.DBackend.DeleteTransaction(c.Request().Context(), transactionId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorTransactionNotFound(c)
 		}
 		logrus.Error(err)
@@ -749,7 +750,7 @@ func (s *Server) RestoreDeletedTransaction(c echo.Context, transactionId autogen
 
 	err = s.DBackend.UnMarkDeleteTransaction(c.Request().Context(), transactionId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorTransactionNotFound(c)
 		}
 		logrus.Error(err)

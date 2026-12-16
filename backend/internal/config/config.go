@@ -9,11 +9,10 @@ import (
 )
 
 type Config struct {
-	MongoConfig struct {
-		ConnectionURI string `env:"URI" envDefault:"mongodb://localhost:27017"`
-		Database      string `env:"DB" envDefault:"bar"`
-		Timeout       uint64 `env:"TIMEOUT" envDefault:"30"`
-	} `envPrefix:"BAR_MONGO_"`
+	PostgresConfig struct {
+		DSN     string        `env:"DSN" envDefault:"postgres://bar:bar@localhost:5432/bar?sslmode=disable"`
+		Timeout time.Duration `env:"TIMEOUT" envDefault:"5s"`
+	} `envPrefix:"BAR_POSTGRES_"`
 
 	ApiConfig struct {
 		SessionSecret      string `env:"SESSION_SECRET"`
@@ -30,19 +29,19 @@ type Config struct {
 	} `envPrefix:"BAR_OAUTH_"`
 
 	HelloAssoConfig struct {
-		URL          				string `env:"URL" envDefault:"https://api.helloasso.com"`
-		ClientID     				string `env:"CLIENT_ID"`
-		ClientSecret 				string `env:"CLIENT_SECRET"`
-		Slug         				string `env:"SLUG"`
+		URL          string `env:"URL" envDefault:"https://api.helloasso.com"`
+		ClientID     string `env:"CLIENT_ID"`
+		ClientSecret string `env:"CLIENT_SECRET"`
+		Slug         string `env:"SLUG"`
 		// Interval between each run of the checkout processing
-		CheckoutProcessingInterval	time.Duration `env:"CHECKOUT_PROCESSING_INTERVAL" envDefault:"10m"`
+		CheckoutProcessingInterval time.Duration `env:"CHECKOUT_PROCESSING_INTERVAL" envDefault:"10m"`
 	} `envPrefix:"HELLOASSO_"`
 
 	StorageConfig struct {
 		StoragePath string `env:"STORAGE_PATH" envDefault:"./storage"`
 	} `envPrefix:"BAR_STORAGE_"`
 	DiscordWebhookURL string `env:"BAR_DISCORD_WEBHOOK_URL" envDefault:""`
-	LogLevel string `env:"BAR_LOG_LEVEL" envDefault:"info"`
+	LogLevel          string `env:"BAR_LOG_LEVEL" envDefault:"info"`
 }
 
 var config Config

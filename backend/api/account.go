@@ -2,8 +2,10 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
 	"encoding/csv"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -11,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (GET /account)
@@ -119,7 +120,7 @@ func (s *Server) PostAccounts(c echo.Context) error {
 
 	err = s.CreateAccount(c.Request().Context(), account)
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrConflict) {
 			return Error409(c)
 		}
 		return Error500(c)
@@ -139,7 +140,7 @@ func (s *Server) MarkDeleteAccountId(c echo.Context, accountId autogen.UUID) err
 
 	err = s.DBackend.MarkDeleteAccount(c.Request().Context(), accountId.String(), admin.Id.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -159,7 +160,7 @@ func (s *Server) GetAccountId(c echo.Context, accountId autogen.UUID) error {
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -185,7 +186,7 @@ func (s *Server) PatchAccountId(c echo.Context, accountId autogen.UUID) error {
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		logrus.Error(err)
@@ -401,7 +402,7 @@ func (s *Server) AdminToggleAccountWantsToStaff(c echo.Context, accountId autoge
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)

@@ -5,45 +5,37 @@ import (
 	"context"
 	"sync"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
-var mutex sync.Mutex
-var listeners = make(map[primitive.ObjectID][]chan int)
-var watcherRunning = false
+var (
+	watcherMu       sync.Mutex
+	listeners       = make(map[uuid.UUID][]chan struct{})
+	watcherOnce     sync.Once
+)
 
-func (s *Server) AccountWatcher() {
-	// If already running, return
-	if watcherRunning {
-		return
-	}
-	watcherRunning = true
+func (s *Server) ensureAccountWatcher() {
+	watcherOnce.Do(func() {
+		go func() {
+			err := s.DBackend.ListenAccountChanges(context.Background(), func(accountID uuid.UUID) {
+				watcherMu.Lock()
+				chans := append([]chan struct{}(nil), listeners[accountID]...)
+				watcherMu.Unlock()
 
-	s.DBackend.ListenForChanges(context.TODO(), "accounts", func(changeStream *mongo.ChangeStream) {
-		for changeStream.Next(context.TODO()) {
-			// Get account id from change stream
-			var accountChange struct {
-				DocumentKey struct {
-					Id primitive.ObjectID `bson:"_id"`
-				} `bson:"documentKey"`
-			}
-			err := changeStream.Decode(&accountChange)
+				for _, ch := range chans {
+					select {
+					case ch <- struct{}{}:
+					default:
+					}
+				}
+			})
 			if err != nil {
-				logrus.Error(err)
-				continue
+				logrus.WithError(err).Error("Account watcher stopped")
 			}
-
-			// Notify listeners
-			for _, listener := range listeners[accountChange.DocumentKey.Id] {
-				listener <- 1
-			}
-		}
+		}()
 	})
-
-	watcherRunning = false
 }
 
 // (GET /account/watch)
@@ -53,29 +45,36 @@ func (s *Server) WatchAccount(c echo.Context) error {
 		return nil
 	}
 
-	// Make sure the stream is up
-	go s.AccountWatcher()
+	s.ensureAccountWatcher()
 
-	// Add a listener to the account
-	listener := make(chan int)
-	mutex.Lock()
-	listeners[account.PrivateID] = append(listeners[account.PrivateID], listener)
-	mutex.Unlock()
+	listener := make(chan struct{}, 1)
+	watcherMu.Lock()
+	listeners[account.Id] = append(listeners[account.Id], listener)
+	watcherMu.Unlock()
 
-	// Wait for a notification
-	<-listener
-
-	mutex.Lock()
-	// Remove the listener
-	for i, l := range listeners[account.PrivateID] {
-		if l == listener {
-			listeners[account.PrivateID] = append(listeners[account.PrivateID][:i], listeners[account.PrivateID][i+1:]...)
-			break
+	defer func() {
+		watcherMu.Lock()
+		chans := listeners[account.Id]
+		for i, l := range chans {
+			if l == listener {
+				chans = append(chans[:i], chans[i+1:]...)
+				break
+			}
 		}
-	}
-	mutex.Unlock()
+		if len(chans) == 0 {
+			delete(listeners, account.Id)
+		} else {
+			listeners[account.Id] = chans
+		}
+		watcherMu.Unlock()
+	}()
 
-	// Return account
+	select {
+	case <-listener:
+	case <-c.Request().Context().Done():
+		return nil
+	}
+
 	account, err = s.DBackend.GetAccount(c.Request().Context(), account.Id.String())
 	if err != nil {
 		return err

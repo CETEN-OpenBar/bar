@@ -5,11 +5,10 @@ import (
 	"bar/autogen"
 	"bar/internal/config"
 	"bar/internal/db"
+	"bar/internal/db/postgres"
 	"bar/internal/models"
 	"context"
-	"time"
-
-	"bar/internal/db/mongo"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -18,32 +17,32 @@ import (
 func main() {
 	c := config.GetConfig()
 
-	opts := db.NewDatabaseOptions(c.MongoConfig.ConnectionURI, c.MongoConfig.Database, time.Millisecond*time.Duration(c.MongoConfig.Timeout))
-	db := mongo.NewMongoBackend(opts)
+	opts := db.NewDatabaseOptions(c.PostgresConfig.DSN, c.PostgresConfig.Timeout)
+	database := postgres.NewPostgresBackend(opts)
 
-	err := db.Connect()
-	if err != nil {
+	if err := database.Connect(); err != nil {
 		logrus.Panic(err)
 	}
+	defer database.Disconnect()
 
-	acc := &models.Account{
-		Account: autogen.Account{
-			CardId:    autogen.OptionalString("1"),
-			Id:        uuid.New(),
-			Role:      autogen.AccountSuperAdmin,
-			State:     autogen.AccountOK,
-			PriceRole: autogen.AccountPriceCeten,
-		},
+	// Create default superadmin only if card_id "1" does not already exist
+	if _, err := database.GetAccountByCard(context.Background(), "1"); errors.Is(err, db.ErrNotFound) {
+		acc := &models.Account{
+			Account: autogen.Account{
+				CardId:    autogen.OptionalString("1"),
+				Id:        uuid.New(),
+				Role:      autogen.AccountSuperAdmin,
+				State:     autogen.AccountOK,
+				PriceRole: autogen.AccountPriceCeten,
+			},
+		}
+		acc.SetPin("1234")
+		if err := database.CreateAccount(context.Background(), acc); err == nil {
+			logrus.Infof("Created default user : %#+v", acc)
+		}
 	}
-	acc.SetPin("1234")
 
-	// Create default user (ignore errors)
-	err = db.CreateAccount(context.Background(), acc)
-	if err == nil {
-		logrus.Infof("Created default user : %#+v", acc)
-	}
-
-	s := api.NewServer(db)
+	s := api.NewServer(database)
 
 	if err := s.Serve(&c); err != nil {
 		logrus.Panic(err)

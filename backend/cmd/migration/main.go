@@ -2,357 +2,609 @@ package main
 
 import (
 	"bar/autogen"
-	"bar/internal/config"
 	"bar/internal/db"
-	"bar/internal/db/mongo"
+	"bar/internal/db/postgres"
 	"bar/internal/models"
-	"bar/internal/storage"
 	"context"
-	"crypto/sha256"
-	"database/sql"
+	"flag"
 	"fmt"
-	"math/rand"
-	"strconv"
-	"strings"
+	"os"
 	"time"
-	"unicode"
 
-	_ "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
-	"golang.org/x/text/transform"
-	"golang.org/x/text/unicode/norm"
-
+	"github.com/joho/godotenv"
 	"github.com/sirupsen/logrus"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
+// MongoDB BSON decoding wrappers (kept strictly inside cmd/migration so the
+// main server binary has zero MongoDB/BSON dependencies).
+type (
+	mongoAccount struct {
+		autogen.Account `bson:",inline"`
+		CreatedAt       int64 `bson:"created_at"`
+	}
+	mongoCategory struct {
+		autogen.Category `bson:",inline"`
+		CreatedAt        int64 `bson:"created_at"`
+	}
+	mongoItem struct {
+		autogen.Item `bson:",inline"`
+		CreatedAt    int64 `bson:"created_at"`
+	}
+	mongoCarouselImage struct {
+		autogen.CarouselImage `bson:",inline"`
+		CreatedAt             int64 `bson:"created_at"`
+	}
+	mongoCarouselText struct {
+		autogen.CarouselText `bson:",inline"`
+		CreatedAt            int64 `bson:"created_at"`
+	}
+	mongoCashMovement struct {
+		autogen.CashMovement `bson:",inline"`
+	}
+	mongoRefill struct {
+		autogen.Refill `bson:",inline"`
+		CreatedAt      int64 `bson:"created_at"`
+	}
+	mongoRemoteRefill struct {
+		autogen.RemoteRefill `bson:",inline"`
+	}
+	mongoStarring struct {
+		autogen.Starring `bson:",inline"`
+	}
+	mongoTransaction struct {
+		autogen.Transaction `bson:",inline"`
+	}
+	mongoRestock struct {
+		autogen.Restock `bson:",inline"`
+	}
+)
+
+type configFlags struct {
+	mongoURI    string
+	mongoDB     string
+	postgresDSN string
+	batchSize   int
+	truncate    bool
+	verify      bool
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func main() {
-	c := config.GetConfig()
+	_ = godotenv.Load()
+	logrus.SetFormatter(&logrus.TextFormatter{FullTimestamp: true})
 
-	opts := db.NewDatabaseOptions(c.MongoConfig.ConnectionURI, c.MongoConfig.Database, time.Millisecond*time.Duration(c.MongoConfig.Timeout))
-	mongoDB := mongo.NewMongoBackend(opts)
+	var cfg configFlags
+	flag.StringVar(&cfg.mongoURI, "mongo-uri", envOr("BAR_MONGO_URI", "mongodb://127.0.0.1:27017"), "Source MongoDB connection URI")
+	flag.StringVar(&cfg.mongoDB, "mongo-db", envOr("BAR_MONGO_DB", "bar"), "Source MongoDB database name")
+	flag.StringVar(&cfg.postgresDSN, "postgres-dsn", envOr("BAR_POSTGRES_DSN", "postgres://bar:bar@127.0.0.1:5432/bar?sslmode=disable"), "Target PostgreSQL DSN")
+	flag.IntVar(&cfg.batchSize, "batch-size", 500, "Batch size for PostgreSQL inserts")
+	flag.BoolVar(&cfg.truncate, "truncate", false, "Truncate target PostgreSQL tables before migrating")
+	flag.BoolVar(&cfg.verify, "verify", true, "Run post-migration count and checksum verification")
+	flag.Parse()
 
-	err := mongoDB.Connect()
-	if err != nil {
-		logrus.Panic(err)
+	if cfg.batchSize <= 0 {
+		logrus.Fatal("--batch-size must be positive")
 	}
 
-	// We need to connect to MariaDB on localhost:3306
-	// to execute the query that we will move to PMB
-	mariaDB, err := sql.Open("mysql", "root:qwerty@tcp(localhost:3306)/pmb?parseTime=true")
+	ctx := context.Background()
+	start := time.Now()
+
+	logrus.Infof("Connecting to MongoDB (%s / db=%s)...", cfg.mongoURI, cfg.mongoDB)
+	mongoClient, err := mongo.Connect(ctx, options.Client().ApplyURI(cfg.mongoURI))
 	if err != nil {
-		panic(err)
+		logrus.Fatalf("Failed to connect to MongoDB: %v", err)
 	}
-	// See "Important settings" section.
-	mariaDB.SetConnMaxLifetime(time.Minute * 3)
-	mariaDB.SetMaxOpenConns(10)
-	mariaDB.SetMaxIdleConns(10)
+	defer mongoClient.Disconnect(ctx)
+	if err := mongoClient.Ping(ctx, nil); err != nil {
+		logrus.Fatalf("Failed to ping MongoDB: %v", err)
+	}
+	mdb := mongoClient.Database(cfg.mongoDB)
 
-	// Set a seed for UUID
-	r := rand.NewSource(3625)
-	rdr := rand.New(r)
-	uuid.SetRand(rdr)
+	logrus.Info("Connecting to PostgreSQL and running schema migrations...")
+	pgOpts := db.NewDatabaseOptions(cfg.postgresDSN, 60*time.Second)
+	pgBackend := postgres.NewPostgresBackend(pgOpts)
+	if err := pgBackend.Connect(); err != nil {
+		logrus.Fatalf("Failed to connect to PostgreSQL: %v", err)
+	}
+	defer pgBackend.Disconnect()
 
-	part1(mongoDB, mariaDB)
-	part2(mongoDB, mariaDB)
-	part3(mongoDB, mariaDB)
+	gdb := pgBackend.DB()
+
+	if cfg.truncate {
+		logrus.Warn("Truncating all target PostgreSQL tables...")
+		if err := truncateAll(gdb); err != nil {
+			logrus.Fatalf("Failed to truncate PostgreSQL tables: %v", err)
+		}
+	}
+
+	if err := migrateAll(ctx, mdb, gdb, cfg.batchSize); err != nil {
+		logrus.Fatalf("Migration failed: %v", err)
+	}
+
+	logrus.Infof("Migration completed in %s.", time.Since(start).Round(time.Millisecond))
+
+	if cfg.verify {
+		logrus.Info("Running post-migration verification against MongoDB...")
+		if err := verifyAll(ctx, mdb, gdb); err != nil {
+			logrus.Fatalf("Verification failed: %v", err)
+		}
+		logrus.Info("ALL post-migration verification checks PASSED!")
+	}
 }
 
-var IDmap = make(map[string]uuid.UUID)
-
-func isMn(r rune) bool {
-	return unicode.Is(unicode.Mn, r) // Mn: nonspacing marks
+func truncateAll(gdb *gorm.DB) error {
+	tables := []string{
+		"transaction_items",
+		"transactions",
+		"restock_items",
+		"restocks",
+		"remote_refills",
+		"refills",
+		"starrings",
+		"cash_movements",
+		"items",
+		"categories",
+		"carousel_images",
+		"carousel_texts",
+		"accounts",
+	}
+	for _, t := range tables {
+		if err := gdb.Exec(fmt.Sprintf("TRUNCATE TABLE %s RESTART IDENTITY CASCADE", t)).Error; err != nil {
+			return fmt.Errorf("truncate %s: %w", t, err)
+		}
+	}
+	return nil
 }
 
-func part1(mongoDB db.DBackend, mariaDB *sql.DB) {
-	// SELECT client.clientId, firstname, lastname, points, balance, status, A.groupId, A.name as promotion FROM client
-	// JOIN (SELECT * FROM client_group JOIN client_group_membership ON client_group.groupId = client_group_membership.clientGroupId) as A
-	// 	ON A.clientId = client.clientId;
-
-	rq := `SELECT client.clientId, firstname, lastname, points, balance, status, A.groupId, A.name as promotion FROM client
-	JOIN (SELECT * FROM client_group JOIN client_group_membership ON client_group.groupId = client_group_membership.clientGroupId) as A
-		ON A.clientId = client.clientId;`
-
-	rows, err := mariaDB.Query(rq)
-	if err != nil {
-		panic(err)
+func migrateAll(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) error {
+	steps := []struct {
+		name string
+		fn   func(context.Context, *mongo.Database, *gorm.DB, int) (int, error)
+	}{
+		{"accounts", migrateAccounts},
+		{"categories", migrateCategories},
+		{"items", migrateItems},
+		{"carousel_images", migrateCarouselImages},
+		{"carousel_texts", migrateCarouselTexts},
+		{"cash_movements", migrateCashMovements},
+		{"refills", migrateRefills},
+		{"remote_refills", migrateRemoteRefills},
+		{"starrings", migrateStarrings},
+		{"restocks", migrateRestocks},
+		{"transactions", migrateTransactions},
 	}
 
-	t := transform.Chain(norm.NFD, transform.RemoveFunc(isMn), norm.NFC)
-
-	for rows.Next() {
-		// Put in a map
-		// clientId 	firstname 	lastname 	points 	balance 	status  	groupId 	name
-		var clientId string
-		var firstname string
-		var lastname string
-		var points int
-		var balance string
-		var status string
-		var groupId string
-		var promotion string
-
-		err = rows.Scan(&clientId, &firstname, &lastname, &points, &balance, &status, &groupId, &promotion)
+	for _, step := range steps {
+		t0 := time.Now()
+		n, err := step.fn(ctx, mdb, gdb, batchSize)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("migrate %s: %w", step.name, err)
 		}
-
-		uuid, _ := uuid.NewUUID()
-
-		IDmap[clientId] = uuid
-
-		bal, _ := strconv.Atoi(strings.ReplaceAll(balance, ".", ""))
-		pts := int64(points)
-
-		// -- client : 0
-		// -- membre ceten : 1
-		// -- vip : 2
-		// -- membre bar : 3
-		// -- membre privilégié : 4
-		// -- membre du bureau : 5
-
-		var priceRole autogen.AccountPriceRole
-		var role autogen.AccountRole
-
-		switch status {
-		case "0":
-			priceRole = autogen.AccountPriceExterne
-			role = autogen.AccountStudent
-		case "1":
-			priceRole = autogen.AccountPriceCeten
-			role = autogen.AccountStudent
-		case "2":
-			priceRole = autogen.AccountPricePrivilegies
-			role = autogen.AccountStudent
-		case "3":
-			priceRole = autogen.AccountPriceStaffBar
-			role = autogen.AccountStudent
-		case "4":
-			priceRole = autogen.AccountPricePrivilegies
-			role = autogen.AccountStudent
-		case "5":
-			priceRole = autogen.AccountPriceCoutant
-			role = autogen.AccountMember
-		}
-
-		acc := &models.Account{
-			Account: autogen.Account{
-				Balance:   int64(bal),
-				Id:        uuid,
-				Points:    pts,
-				FirstName: firstname,
-				LastName:  lastname,
-				State:     autogen.AccountOK,
-				Role:      role,
-				PriceRole: priceRole,
-			},
-		}
-
-		// Rândom RANDOM should become random.random@tn.net
-		firstname, _, _ = transform.String(t, strings.ToLower(firstname))
-		lastname, _, _ = transform.String(t, strings.ToLower(lastname))
-		firstname = strings.ReplaceAll(firstname, " ", "-")
-		lastname = strings.ReplaceAll(lastname, " ", "-")
-
-		// Insert into mongo
-		email := fmt.Sprintf("%s.%s@telecomnancy.net", firstname, lastname)
-		h := sha256.Sum256([]byte(email))
-		acc.GooglePicture = autogen.OptionalString(fmt.Sprintf("https://www.gravatar.com/avatar/%x?d=mp&f=y", h))
-
-		acc.EmailAddress = email
-
-		acc.SetPin("1234")
-
-		err = mongoDB.CreateAccount(context.Background(), acc)
-		if err != nil {
-			logrus.Error(err)
-		}
-
-		fmt.Println(clientId)
+		logrus.Infof("Migrated %-16s %7d records in %s", step.name+":", n, time.Since(t0).Round(time.Millisecond))
 	}
+	return nil
 }
 
-var Categories = make(map[string]uuid.UUID)
+func insertSimpleBatch[T any](gdb *gorm.DB, batch []T) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	return gdb.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(&batch).Error
+}
 
-func part2(mongoDB db.DBackend, mariaDB *sql.DB) {
-	// SELECT product.name, price as exte, cetenPrice as ceten, privilegePrice as vip, barMemberPrice staff, privilegePrice as privilegie, cost as bureau, product.image, stock, type, product_type.name, product_type.image from product join product_type on product.type = product_type.productTypeId;
+func loadExistingIDs(gdb *gorm.DB, table string) (map[uuid.UUID]struct{}, error) {
+	var ids []uuid.UUID
+	if err := gdb.Table(table).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	set := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set, nil
+}
 
-	rq := `SELECT product.hidden, product.criticalStock, product.name, price as exte, cetenPrice as ceten, privilegePrice as vip, barMemberPrice staff, privilegePrice as privilegie, cost as bureau, menuMemberPrice as menu, product.image, stock, type, product_type.name as categorie, product_type.image as image_categorie, product_type.boolean as categorie_hidden from product join product_type on product.type = product_type.productTypeId;`
-
-	rows, err := mariaDB.Query(rq)
+func migrateSimpleCollection[M any, P any](
+	ctx context.Context,
+	mdb *mongo.Database,
+	gdb *gorm.DB,
+	collName string,
+	batchSize int,
+	convert func(*M) (P, error),
+) (int, error) {
+	cursor, err := mdb.Collection(collName).Find(ctx, bson.M{})
 	if err != nil {
-		panic(err)
+		return 0, err
+	}
+	defer cursor.Close(ctx)
+
+	batch := make([]P, 0, batchSize)
+	total := 0
+
+	for cursor.Next(ctx) {
+		var doc M
+		if err := cursor.Decode(&doc); err != nil {
+			return total, fmt.Errorf("decode %s doc #%d: %w", collName, total, err)
+		}
+		rec, err := convert(&doc)
+		if err != nil {
+			return total, fmt.Errorf("convert %s doc #%d: %w", collName, total, err)
+		}
+		batch = append(batch, rec)
+		total++
+
+		if len(batch) >= batchSize {
+			if err := insertSimpleBatch(gdb, batch); err != nil {
+				return total, err
+			}
+			batch = batch[:0]
+		}
+	}
+	if err := cursor.Err(); err != nil {
+		return total, err
+	}
+	if err := insertSimpleBatch(gdb, batch); err != nil {
+		return total, err
+	}
+	return total, nil
+}
+
+func migrateAccounts(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "accounts", batchSize, func(doc *mongoAccount) (postgres.AccountModel, error) {
+		return postgres.AccountFromDomain(&models.Account{
+			Account:   doc.Account,
+			CreatedAt: doc.CreatedAt,
+		}), nil
+	})
+}
+
+func migrateCategories(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "categories", batchSize, func(doc *mongoCategory) (postgres.CategoryModel, error) {
+		return postgres.CategoryFromDomain(&models.Category{
+			Category:  doc.Category,
+			CreatedAt: doc.CreatedAt,
+		}), nil
+	})
+}
+
+func migrateItems(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "items", batchSize, func(doc *mongoItem) (postgres.ItemModel, error) {
+		return postgres.ItemFromDomain(&models.Item{
+			Item:      doc.Item,
+			CreatedAt: doc.CreatedAt,
+		}), nil
+	})
+}
+
+func migrateCarouselImages(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "carousel_images", batchSize, func(doc *mongoCarouselImage) (postgres.CarouselImageModel, error) {
+		return postgres.CarouselImageFromDomain(&models.CarouselImage{
+			CarouselImage: doc.CarouselImage,
+			CreatedAt:     doc.CreatedAt,
+		}), nil
+	})
+}
+
+func migrateCarouselTexts(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "carousel_texts", batchSize, func(doc *mongoCarouselText) (postgres.CarouselTextModel, error) {
+		return postgres.CarouselTextFromDomain(&models.CarouselText{
+			CarouselText: doc.CarouselText,
+			CreatedAt:    doc.CreatedAt,
+		}), nil
+	})
+}
+
+func migrateCashMovements(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "cash_movements", batchSize, func(doc *mongoCashMovement) (postgres.CashMovementModel, error) {
+		return postgres.CashMovementFromDomain(&models.CashMovement{
+			CashMovement: doc.CashMovement,
+		}), nil
+	})
+}
+
+func migrateRefills(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "refills", batchSize, func(doc *mongoRefill) (postgres.RefillModel, error) {
+		return postgres.RefillFromDomain(&models.Refill{
+			Refill:    doc.Refill,
+			CreatedAt: doc.CreatedAt,
+		}), nil
+	})
+}
+
+func migrateRemoteRefills(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "remote_refills", batchSize, func(doc *mongoRemoteRefill) (postgres.RemoteRefillModel, error) {
+		return postgres.RemoteRefillFromDomain(&models.RemoteRefill{
+			RemoteRefill: doc.RemoteRefill,
+		}), nil
+	})
+}
+
+func migrateStarrings(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	return migrateSimpleCollection(ctx, mdb, gdb, "starrings", batchSize, func(doc *mongoStarring) (postgres.StarringModel, error) {
+		return postgres.StarringFromDomain(&models.Starring{
+			Starring: doc.Starring,
+		}), nil
+	})
+}
+
+func migrateRestocks(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	existing, err := loadExistingIDs(gdb, "restocks")
+	if err != nil {
+		return 0, err
 	}
 
-	for rows.Next() {
-		// name 	exte 	ceten 	vip 	staff 	privilegie 	bureau 	image 	stock 	type 	name 	image
-		var hidden bool
-		var criticalStock int
-		var productName string
-		var priceExte string
-		var priceCeten string
-		var priceVip string
-		var priceStaff string
-		var pricePrivilegie string
-		var priceBureau string
-		var priceMenu string
-		var image []byte
-		var stock int
-		var type_ string
-		var categorie string
-		var imageCategorie []byte
-		var categorieHidden bool
+	cursor, err := mdb.Collection("restocks").Find(ctx, bson.M{})
+	if err != nil {
+		return 0, err
+	}
+	defer cursor.Close(ctx)
 
-		if strings.Contains(productName, "OLD") {
+	parents := make([]postgres.RestockModel, 0, batchSize)
+	children := make([]postgres.RestockItemModel, 0, batchSize*8)
+	total := 0
+
+	flush := func() error {
+		if len(parents) == 0 {
+			return nil
+		}
+		err := gdb.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Omit(clause.Associations).Create(&parents).Error; err != nil {
+				return err
+			}
+			if len(children) > 0 {
+				if err := tx.CreateInBatches(&children, batchSize).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		parents = parents[:0]
+		children = children[:0]
+		return err
+	}
+
+	for cursor.Next(ctx) {
+		var doc mongoRestock
+		if err := cursor.Decode(&doc); err != nil {
+			return total, fmt.Errorf("decode restock #%d: %w", total, err)
+		}
+		total++
+		if _, ok := existing[doc.Id]; ok {
 			continue
 		}
+		existing[doc.Id] = struct{}{}
 
-		var err = rows.Scan(&hidden, &criticalStock, &productName, &priceExte, &priceCeten, &priceVip, &priceStaff, &pricePrivilegie, &priceBureau, &priceMenu, &image, &stock, &type_, &categorie, &imageCategorie, &categorieHidden)
-		if err != nil {
-			panic(err)
-		}
+		rec := postgres.RestockFromDomain(&models.Restock{Restock: doc.Restock})
+		children = append(children, rec.Items...)
+		rec.Items = nil
+		parents = append(parents, rec)
 
-		// Find categorie
-		if _, ok := Categories[categorie]; !ok {
-			uid := uuid.New()
-			storage.SaveFile("categories/"+uid.String(), imageCategorie)
-			cat := &models.Category{
-				Category: autogen.Category{
-					Name:       categorie,
-					Id:         uid,
-					Position:   0,
-					PictureUri: "/categories/" + uid.String() + "/picture",
-				},
+		if len(parents) >= batchSize {
+			if err := flush(); err != nil {
+				return total, err
 			}
-			if categorieHidden {
-				system := uuid.MustParse("00000000-0000-0000-0000-000000000000")
-				now := uint64(time.Now().Unix())
-				cat.DeletedAt = &now
-				cat.DeletedBy = &system
-			}
-			mongoDB.CreateCategory(context.Background(), cat)
-			Categories[categorie] = uid
 		}
-
-		categoryId := Categories[categorie]
-
-		cetenPrice, _ := strconv.Atoi(strings.ReplaceAll(priceCeten, ".", ""))
-		staffPrice, _ := strconv.Atoi(strings.ReplaceAll(priceStaff, ".", ""))
-		privilegiePrice, _ := strconv.Atoi(strings.ReplaceAll(pricePrivilegie, ".", ""))
-		bureauPrice, _ := strconv.Atoi(strings.ReplaceAll(priceBureau, ".", ""))
-		extePrice, _ := strconv.Atoi(strings.ReplaceAll(priceExte, ".", ""))
-		menuPrice, _ := strconv.Atoi(strings.ReplaceAll(priceMenu, ".", ""))
-
-		prices := autogen.ItemPrices{
-			Ceten:       uint64(cetenPrice),
-			StaffBar:    uint64(staffPrice),
-			Privilegies: uint64(privilegiePrice),
-			Coutant:     uint64(bureauPrice),
-			Externe:     uint64(extePrice),
-			Menu:        uint64(menuPrice),
-		}
-
-		uid := uuid.New()
-		storage.SaveFile("items/"+uid.String(), image)
-		item := &models.Item{
-			Item: autogen.Item{
-				Id:            uid,
-				CategoryId:    categoryId,
-				Name:          productName,
-				Prices:        prices,
-				PictureUri:    "/categories/" + categoryId.String() + "/items/" + uid.String() + "/picture",
-				State:         autogen.ItemBuyable,
-				AmountLeft:    uint64(stock),
-				OptimalAmount: uint64(criticalStock),
-			},
-		}
-
-		if hidden {
-			item.State = autogen.ItemNotBuyable
-		}
-
-		// Save item to database
-		err = mongoDB.CreateItem(context.Background(), item)
-		if err != nil {
-			logrus.Error(err)
-		}
-
 	}
+	if err := cursor.Err(); err != nil {
+		return total, err
+	}
+	if err := flush(); err != nil {
+		return total, err
+	}
+	return total, nil
 }
 
-func part3(mongoDB db.DBackend, mariaDB *sql.DB) {
-	rq := `SELECT client_transaction.cancelled, client_transaction.clientId, client_transaction.operator, client_transaction.date,client_transaction.method, client_transaction.amount from client_transaction; `
-
-	rows, err := mariaDB.Query(rq)
+func migrateTransactions(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, batchSize int) (int, error) {
+	existing, err := loadExistingIDs(gdb, "transactions")
 	if err != nil {
-		panic(err)
+		return 0, err
 	}
 
-	for rows.Next() {
-		// clientId 	operator 	date 	method 	amount
-		var canceled bool
-		var clientId string
-		var operator string
-		var date time.Time
-		var method string
-		var amount string
+	cursor, err := mdb.Collection("transactions").Find(ctx, bson.M{})
+	if err != nil {
+		return 0, err
+	}
+	defer cursor.Close(ctx)
 
-		err = rows.Scan(&canceled, &clientId, &operator, &date, &method, &amount)
-		if err != nil {
-			panic(err)
+	parents := make([]postgres.TransactionModel, 0, batchSize)
+	children := make([]postgres.TransactionItemModel, 0, batchSize*2)
+	total := 0
+
+	flush := func() error {
+		if len(parents) == 0 {
+			return nil
 		}
+		err := gdb.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Omit(clause.Associations).Create(&parents).Error; err != nil {
+				return err
+			}
+			if len(children) > 0 {
+				if err := tx.CreateInBatches(&children, batchSize).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		parents = parents[:0]
+		children = children[:0]
+		return err
+	}
 
-		var type_ autogen.RefillType
-
-		switch method {
-		case "0":
-			type_ = autogen.RefillCash
-		case "1":
-			type_ = autogen.RefillCheck
-		case "2":
-			type_ = autogen.RefillTransfer
-		case "3":
-			type_ = autogen.RefillCard
-		case "4":
-			type_ = autogen.RefillOther
+	for cursor.Next(ctx) {
+		var doc mongoTransaction
+		if err := cursor.Decode(&doc); err != nil {
+			return total, fmt.Errorf("decode transaction #%d: %w", total, err)
 		}
-
-		// Find account
-		accountId, nok := IDmap[clientId]
-		operatorId, nok2 := IDmap[operator]
-
-		if !nok || !nok2 {
-			fmt.Println("Skipped refill")
+		total++
+		if _, ok := existing[doc.Id]; ok {
 			continue
 		}
+		existing[doc.Id] = struct{}{}
 
-		acc, _ := mongoDB.GetAccount(context.Background(), accountId.String())
-		op, _ := mongoDB.GetAccount(context.Background(), operatorId.String())
-
-		howMuch, _ := strconv.Atoi(strings.ReplaceAll(amount, ".", ""))
-
-		refill := &models.Refill{
-			Refill: autogen.Refill{
-				AccountId:    accountId,
-				AccountName:  acc.Name(),
-				IssuedAt:     uint64(date.Unix()),
-				IssuedBy:     operatorId,
-				Type:         type_,
-				IssuedByName: op.Name(),
-				State:        autogen.RefillStateValid,
-				Amount:       int64(howMuch),
-				Id:           uuid.New(),
-			},
-		}
-
-		fmt.Println(refill)
-
-		if canceled {
-			refill.Refill.State = autogen.RefillStateCanceled
-		}
-
-		err = mongoDB.CreateRefill(context.Background(), refill)
+		rec, err := postgres.TransactionFromDomain(&models.Transaction{Transaction: doc.Transaction})
 		if err != nil {
-			logrus.Error(err)
+			return total, fmt.Errorf("convert transaction %s: %w", doc.Id, err)
+		}
+		children = append(children, rec.Items...)
+		rec.Items = nil
+		parents = append(parents, rec)
+
+		if len(parents) >= batchSize {
+			if err := flush(); err != nil {
+				return total, err
+			}
 		}
 	}
+	if err := cursor.Err(); err != nil {
+		return total, err
+	}
+	if err := flush(); err != nil {
+		return total, err
+	}
+	return total, nil
+}
+
+func verifyAll(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB) error {
+	collections := []string{
+		"accounts",
+		"categories",
+		"items",
+		"carousel_images",
+		"carousel_texts",
+		"cash_movements",
+		"refills",
+		"remote_refills",
+		"starrings",
+		"restocks",
+		"transactions",
+	}
+
+	for _, name := range collections {
+		mCount, err := mdb.Collection(name).CountDocuments(ctx, bson.M{})
+		if err != nil {
+			return fmt.Errorf("mongo count %s: %w", name, err)
+		}
+		var pgCount int64
+		if err := gdb.Table(name).Count(&pgCount).Error; err != nil {
+			return fmt.Errorf("postgres count %s: %w", name, err)
+		}
+		if mCount != pgCount {
+			return fmt.Errorf("count mismatch for %s: mongo=%d postgres=%d", name, mCount, pgCount)
+		}
+		logrus.Infof("  [OK] %-18s count = %d", name, pgCount)
+	}
+
+	// Verify normalized child table counts
+	if err := verifyChildCount(ctx, mdb, gdb, "transactions", "transaction_items"); err != nil {
+		return err
+	}
+	if err := verifyChildCount(ctx, mdb, gdb, "restocks", "restock_items"); err != nil {
+		return err
+	}
+
+	// Verify key financial & inventory aggregates match exactly
+	sumChecks := []struct {
+		coll    string
+		mField  string
+		pgTable string
+		pgCol   string
+	}{
+		{"accounts", "balance", "accounts", "balance"},
+		{"accounts", "points", "accounts", "points"},
+		{"refills", "amount", "refills", "amount"},
+		{"remote_refills", "amount", "remote_refills", "amount"},
+		{"starrings", "amount", "starrings", "amount"},
+		{"cash_movements", "amount", "cash_movements", "amount"},
+		{"transactions", "total_cost", "transactions", "total_cost"},
+		{"restocks", "total_cost_ht", "restocks", "total_cost_ht"},
+		{"restocks", "total_cost_ttc", "restocks", "total_cost_ttc"},
+		{"items", "amount_left", "items", "amount_left"},
+	}
+
+	for _, chk := range sumChecks {
+		mSum, err := mongoSumInt64(ctx, mdb, chk.coll, chk.mField)
+		if err != nil {
+			return fmt.Errorf("mongo sum %s.%s: %w", chk.coll, chk.mField, err)
+		}
+		var pgSum int64
+		if err := gdb.Raw(fmt.Sprintf("SELECT COALESCE(SUM(%s), 0)::bigint FROM %s", chk.pgCol, chk.pgTable)).Scan(&pgSum).Error; err != nil {
+			return fmt.Errorf("postgres sum %s.%s: %w", chk.pgTable, chk.pgCol, err)
+		}
+		if mSum != pgSum {
+			return fmt.Errorf("sum mismatch for %s.%s: mongo=%d postgres=%d", chk.coll, chk.mField, mSum, pgSum)
+		}
+		logrus.Infof("  [OK] %-26s sum = %d", chk.coll+"."+chk.mField, pgSum)
+	}
+
+	return nil
+}
+
+func verifyChildCount(ctx context.Context, mdb *mongo.Database, gdb *gorm.DB, mongoColl, pgTable string) error {
+	pipeline := mongo.Pipeline{
+		{{Key: "$project", Value: bson.M{"n": bson.M{"$cond": bson.A{bson.M{"$isArray": "$items"}, bson.M{"$size": "$items"}, 0}}}}},
+		{{Key: "$group", Value: bson.M{"_id": nil, "total": bson.M{"$sum": "$n"}}}},
+	}
+	cur, err := mdb.Collection(mongoColl).Aggregate(ctx, pipeline)
+	if err != nil {
+		return err
+	}
+	defer cur.Close(ctx)
+
+	var res []struct {
+		Total int64 `bson:"total"`
+	}
+	if err := cur.All(ctx, &res); err != nil {
+		return err
+	}
+	var mCount int64
+	if len(res) > 0 {
+		mCount = res[0].Total
+	}
+
+	var pgCount int64
+	if err := gdb.Table(pgTable).Count(&pgCount).Error; err != nil {
+		return err
+	}
+	if mCount != pgCount {
+		return fmt.Errorf("child count mismatch for %s: mongo=%d postgres=%d", pgTable, mCount, pgCount)
+	}
+	logrus.Infof("  [OK] %-18s count = %d", pgTable, pgCount)
+	return nil
+}
+
+func mongoSumInt64(ctx context.Context, mdb *mongo.Database, coll, field string) (int64, error) {
+	pipeline := mongo.Pipeline{
+		{{Key: "$group", Value: bson.M{"_id": nil, "total": bson.M{"$sum": "$" + field}}}},
+	}
+	cur, err := mdb.Collection(coll).Aggregate(ctx, pipeline)
+	if err != nil {
+		return 0, err
+	}
+	defer cur.Close(ctx)
+
+	var res []struct {
+		Total int64 `bson:"total"`
+	}
+	if err := cur.All(ctx, &res); err != nil {
+		return 0, err
+	}
+	if len(res) == 0 {
+		return 0, nil
+	}
+	return res[0].Total, nil
 }

@@ -3,9 +3,10 @@ package api
 import (
 	"bar/autogen"
 	"bar/internal/config"
+	"bar/internal/db"
+	"errors"
 
 	"github.com/labstack/echo/v4"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (POST /auth/card)
@@ -23,9 +24,10 @@ func (s *Server) ConnectPassword(c echo.Context) error {
 
 	account, err := s.DBackend.GetAccountByCard(c.Request().Context(), param.CardId)
 	if err != nil {
-		if err != mongo.ErrNoDocuments {
-			return Error500(c)
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrorAccNotFound(c)
 		}
+		return Error500(c)
 	}
 
 	if account.Password == nil {

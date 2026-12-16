@@ -34,7 +34,7 @@ The repository is organized into the following components:
 - **backend:** This folder contains the backend implementation of the application.
 - **frontend:** This folder encompasses the entire frontend of the application, including terminal, admin panels & public interface.
 - **bar.openapi.yml:** The OpenAPI specification for the project.
-- **docker-compose.yml:** A configuration file for Docker Compose, enabling easy deployment of the MongoDB database and Mongo Express.
+- **docker-compose.yml:** A configuration file for Docker Compose, enabling easy deployment of the PostgreSQL database.
 - **backend/Taskfile.yml and frontend/Taskfile.yml:** Contains tasks for setting up dependencies and regenerating API files using OpenAPI specifications.
 
 ## Configuration
@@ -65,7 +65,7 @@ The repository is organized into the following components:
 To get the project up and running, follow these steps:
 
 1. **Start Database:**
-   - Run the following command to initiate the MongoDB database and Mongo Express UI:
+   - Run the following command to initiate the PostgreSQL database:
      ```
      docker compose up -d
      ```

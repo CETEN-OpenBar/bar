@@ -3,12 +3,13 @@ package api
 import (
 	"bar/autogen"
 	"bar/internal/config"
+	"bar/internal/db"
 	"bar/internal/models"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/patrickmn/go-cache"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (POST /auth/card)
@@ -26,7 +27,7 @@ func (s *Server) ConnectCard(c echo.Context) error {
 
 	account, err := s.DBackend.GetAccountByCard(c.Request().Context(), param.CardId)
 	if err != nil {
-		if err != mongo.ErrNoDocuments {
+		if !errors.Is(err, db.ErrNotFound) {
 			return Error500(c)
 		}
 		// Create default account with 1234 pin

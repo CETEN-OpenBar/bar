@@ -2,10 +2,11 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
+	"errors"
 
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (GET /accounts/{account_id}/transactions)
@@ -102,7 +103,7 @@ func (s *Server) MarkDeleteTransactionId(c echo.Context, accountId autogen.UUID,
 	// Get transaction from database
 	err = s.DBackend.MarkDeleteTransaction(c.Request().Context(), transactionId.String(), account.Id.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorTransactionNotFound(c)
 		}
 		logrus.Error(err)
@@ -124,7 +125,7 @@ func (s *Server) GetTransactionId(c echo.Context, accountId autogen.UUID, transa
 	// Get transaction from database
 	transaction, err := s.DBackend.GetTransaction(c.Request().Context(), transactionId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorTransactionNotFound(c)
 		}
 		logrus.Error(err)
