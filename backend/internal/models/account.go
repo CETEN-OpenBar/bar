@@ -4,18 +4,13 @@ import (
 	"bar/autogen"
 	"bar/internal/hash"
 	"encoding/json"
-
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-type (
-	Account struct {
-		PrivateID       primitive.ObjectID `bson:"_id,omitempty" json:"-"`
-		autogen.Account `bson:",inline"`
+type Account struct {
+	autogen.Account
 
-		CreatedAt int64 `bson:"created_at" json:"created_at"`
-	}
-)
+	CreatedAt int64 `json:"created_at"`
+}
 
 func (o *Account) SetPin(pwd string) {
 	o.Account.CardPin = hash.MustHash(pwd)
@@ -44,13 +39,12 @@ func (o *Account) IsAdmin() bool {
 }
 
 func (o *Account) IsBlocked() bool {
-	var blocked bool
 	for _, res := range o.Restrictions {
 		if res == autogen.AccountBlocked {
-			blocked = true
+			return true
 		}
 	}
-	return blocked
+	return false
 }
 
 // ToJSON converts the model to JSON

@@ -3,9 +3,11 @@ package api
 import (
 	"bar/autogen"
 	"bar/internal/config"
+	"bar/internal/db"
 	"bar/internal/models"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/color"
 	"net/http"
@@ -17,7 +19,6 @@ import (
 	"github.com/patrickmn/go-cache"
 	"github.com/sirupsen/logrus"
 	"github.com/skip2/go-qrcode"
-	"go.mongodb.org/mongo-driver/mongo"
 	"golang.org/x/oauth2"
 	admin "google.golang.org/api/admin/directory/v1"
 	"google.golang.org/api/option"
@@ -219,7 +220,7 @@ func (s *Server) CallbackLinking(c echo.Context, params autogen.CallbackParams, 
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountID.(string))
 	if err != nil {
-		if err != mongo.ErrNoDocuments {
+		if !errors.Is(err, db.ErrNotFound) {
 			logrus.Error(err)
 			return ErrorRedirect(c, "#001")
 		}
@@ -296,7 +297,7 @@ func (s *Server) CallbackLinking(c echo.Context, params autogen.CallbackParams, 
 		// Check if an account with this Google ID and no Card ID exists
 		acc, err := s.DBackend.GetAccountByEmail(c.Request().Context(), usr.Email)
 		if err != nil {
-			if err != mongo.ErrNoDocuments {
+			if !errors.Is(err, db.ErrNotFound) {
 				logrus.Error(err)
 				return ErrorRedirect(c, "#009")
 			}
@@ -390,7 +391,7 @@ func (s *Server) CallbackInpromptu(c echo.Context, params autogen.CallbackParams
 	if err != nil {
 		account, err = s.DBackend.GetAccountByEmail(c.Request().Context(), usr.Email)
 		if err != nil {
-			if err == mongo.ErrNoDocuments {
+			if errors.Is(err, db.ErrNotFound) {
 				// Redirect to the auth page with an error message
 				conf := config.GetConfig()
 				return c.Redirect(http.StatusPermanentRedirect, conf.ApiConfig.FrontendBasePath+"/auth?noaccount")

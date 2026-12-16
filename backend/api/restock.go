@@ -2,14 +2,16 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
 	"bar/internal/webhook"
+	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func arrondiAuMutilple(x uint64, a uint64) uint64 {
@@ -80,7 +82,7 @@ func (s *Server) CreateRestock(c echo.Context) error {
 		},
 	}
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		for _, item := range body.Items {
 			restockItem := autogen.RestockItem{
 				AmountOfBundle:  item.AmountOfBundle,
@@ -92,22 +94,23 @@ func (s *Server) CreateRestock(c echo.Context) error {
 			}
 
 			// Get item to check if it exists
-			item, err := s.DBackend.GetItem(c.Request().Context(), item.ItemId.String())
+			item, err := s.DBackend.GetItem(ctx, item.ItemId.String())
 			if err != nil {
-				if err == mongo.ErrNoDocuments {
-					return nil, ErrorItemNotFound(c)
+				if errors.Is(err, db.ErrNotFound) {
+					_ = ErrorItemNotFound(c)
+					return err
 				}
 				logrus.Error(err)
-				return nil, Error500(c)
+				_ = Error500(c)
+				return err
 			}
 			restockItem.ItemName = item.Name
 			restockItem.ItemPictureUri = item.PictureUri
 			if restock.State == autogen.RestockFinished {
-				category, err := s.DBackend.GetCategory(c.Request().Context(), item.CategoryId.String())
+				category, err := s.DBackend.GetCategory(ctx, item.CategoryId.String())
 				if err != nil {
-					if err == mongo.ErrNoDocuments {
-						// return nil, ErrorItemNotFound(c)
-						// Si l'item n'as pas de catégorie, on met une catégorie par défaut
+					if errors.Is(err, db.ErrNotFound) {
+						// Si l'item n'a pas de catégorie, on met une catégorie par défaut
 						category = &models.Category{
 							Category: autogen.Category{
 								Id:           uuid.Nil,
@@ -117,37 +120,40 @@ func (s *Server) CreateRestock(c echo.Context) error {
 						}
 					} else {
 						logrus.Error(err)
-						return nil, Error500(c)
+						_ = Error500(c)
+						return err
 					}
 				}
 				item = UpdateItem(item, category, restockItem)
-				err = s.DBackend.UpdateItem(c.Request().Context(), item)
+				err = s.DBackend.UpdateItem(ctx, item)
 				if err != nil {
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 			}
 
 			restock.Items = append(restock.Items, restockItem)
 		}
 
-		err = s.DBackend.CreateRestock(c.Request().Context(), &restock)
+		err = s.DBackend.CreateRestock(ctx, &restock)
 		if err != nil {
 			logrus.Error(err)
-			return nil, Error500(c)
-		}
-		if restock.Type == autogen.RestockViennoiserie && restock.State == autogen.RestockFinished {
-			err := webhook.SendDiscordWebhook(restock)
-			if err != nil {
-				logrus.Errorf("Error sending webhook: %v\n", err)
-			}
+			_ = Error500(c)
+			return err
 		}
 
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		logrus.Error(err)
 		return nil
+	}
+	if restock.Type == autogen.RestockViennoiserie && restock.State == autogen.RestockFinished {
+		err := webhook.SendDiscordWebhook(restock)
+		if err != nil {
+			logrus.Errorf("Error sending webhook: %v\n", err)
+		}
 	}
 	logrus.WithField("restock", restock.Id.String()).WithField("by", usr.Name()).Info("Created restock")
 	if c.Response().Committed {
@@ -165,48 +171,55 @@ func (s *Server) DeleteRestock(c echo.Context, restockId autogen.UUID) error {
 		return nil
 	}
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		// Remove restock from all items
-		restock, err := s.DBackend.GetRestock(c.Request().Context(), restockId.String())
+		restock, err := s.DBackend.GetRestock(ctx, restockId.String())
 		if err != nil {
-			if err == mongo.ErrNoDocuments {
-				return nil, ErrorRestockNotFound(c)
+			if errors.Is(err, db.ErrNotFound) {
+				_ = ErrorRestockNotFound(c)
+				return err
 			}
 			logrus.Error(err)
-			return nil, Error500(c)
+			_ = Error500(c)
+			return err
 		}
 
 		if restock.State == autogen.RestockFinished {
 			for _, item := range restock.Items {
-				i, err := s.DBackend.GetItem(c.Request().Context(), item.ItemId.String())
+				i, err := s.DBackend.GetItem(ctx, item.ItemId.String())
 				if err != nil {
-					if err == mongo.ErrNoDocuments {
-						return nil, ErrorItemNotFound(c)
+					if errors.Is(err, db.ErrNotFound) {
+						_ = ErrorItemNotFound(c)
+						return err
 					}
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 
 				i.AmountLeft -= item.AmountOfBundle * item.AmountPerBundle
 
-				err = s.DBackend.UpdateItem(c.Request().Context(), i)
+				err = s.DBackend.UpdateItem(ctx, i)
 				if err != nil {
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 			}
 		}
 
-		// Get restock from database
-		err = s.DBackend.MarkDeleteRestock(c.Request().Context(), restockId.String(), account.Id.String())
+		// Mark restock deleted in database
+		err = s.DBackend.MarkDeleteRestock(ctx, restockId.String(), account.Id.String())
 		if err != nil {
-			if err == mongo.ErrNoDocuments {
-				return nil, ErrorRestockNotFound(c)
+			if errors.Is(err, db.ErrNotFound) {
+				_ = ErrorRestockNotFound(c)
+				return err
 			}
 			logrus.Error(err)
-			return nil, Error500(c)
+			_ = Error500(c)
+			return err
 		}
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		logrus.Error(err)

@@ -2,17 +2,16 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
+	"context"
 	"errors"
 	"math"
 	"time"
 
-	//	"fmt"
-
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (POST /accounts/{account_id}/stars)
@@ -27,7 +26,7 @@ func (s *Server) PostStarring(c echo.Context, accountId string, params autogen.P
 		account, err = s.DBackend.GetAccount(c.Request().Context(), accountId)
 	}
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -48,18 +47,18 @@ func (s *Server) PostStarring(c echo.Context, accountId string, params autogen.P
 
 	account.Points += int64(params.Amount)
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		err := s.DBackend.CreateStarring(ctx, starring)
 		if err != nil {
-			return nil, errors.New("failed to create starring")
+			return errors.New("failed to create starring")
 		}
 
 		err = s.DBackend.UpdateAccount(ctx, account)
 		if err != nil {
-			return nil, errors.New("failed to update account")
+			return errors.New("failed to update account")
 		}
 
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		return Error500(c)
@@ -184,7 +183,7 @@ func (s *Server) GetAccountStarring(c echo.Context, accountId string, params aut
 		account, err = s.DBackend.GetAccount(c.Request().Context(), accountId)
 	}
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -237,7 +236,7 @@ func (s *Server) PatchStarringId(c echo.Context, accountId autogen.UUID, starrin
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -245,13 +244,13 @@ func (s *Server) PatchStarringId(c echo.Context, accountId autogen.UUID, starrin
 
 	starring, err := s.DBackend.GetStarring(c.Request().Context(), starringId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorStarringNotFound(c)
 		}
 		return Error500(c)
 	}
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		if params.State != nil {
 			oldState := starring.State
 			starring.State = *params.State
@@ -272,18 +271,17 @@ func (s *Server) PatchStarringId(c echo.Context, accountId autogen.UUID, starrin
 			}
 		}
 
-
 		err := s.DBackend.UpdateStarring(ctx, starring)
 		if err != nil {
-			return nil, errors.New("failed to update starring")
+			return errors.New("failed to update starring")
 		}
 
 		err = s.DBackend.UpdateAccount(ctx, account)
 		if err != nil {
-			return nil, errors.New("failed to update account")
+			return errors.New("failed to update account")
 		}
 
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		return Error500(c)
@@ -303,7 +301,7 @@ func (s *Server) MarkDeleteStarring(c echo.Context, accountId autogen.UUID, star
 
 	_, err = s.DBackend.GetStarring(c.Request().Context(), starringId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorStarringNotFound(c)
 		}
 		return Error500(c)

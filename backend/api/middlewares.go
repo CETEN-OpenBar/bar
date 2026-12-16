@@ -1,14 +1,15 @@
 package api
 
 import (
+	"bar/internal/db"
 	"bar/internal/models"
+	"errors"
 	"time"
 
 	"github.com/gorilla/sessions"
 	"github.com/labstack/echo/v4"
 	"github.com/patrickmn/go-cache"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 var onBoardCache = cache.New(5*time.Minute, 10*time.Minute)
@@ -83,7 +84,7 @@ func (s *Server) AuthMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 			// Get account from database
 			account, err := s.DBackend.GetAccount(c.Request().Context(), accountID)
 			if err != nil {
-				if err == mongo.ErrNoDocuments {
+				if errors.Is(err, db.ErrNotFound) {
 					// Delete cookie
 					userSess.Options.MaxAge = -1
 					adminSess.Options.MaxAge = -1
@@ -116,7 +117,7 @@ func (s *Server) AuthMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 			// Get account from database
 			account, err := s.DBackend.GetAccount(c.Request().Context(), adminId)
 			if err != nil {
-				if err == mongo.ErrNoDocuments {
+				if errors.Is(err, db.ErrNotFound) {
 					// Delete cookie
 					adminSess.Options.MaxAge = -1
 					adminSess.Save(c.Request(), c.Response())

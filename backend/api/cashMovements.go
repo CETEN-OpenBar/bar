@@ -3,15 +3,15 @@ package api
 import (
 	"bar/autogen"
 	"bar/internal/models"
+	"context"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
-func (s *Server) createCashMovement(c mongo.SessionContext, createdBy uuid.UUID, createdByName string, toAdd int64, reason string) error {
+func (s *Server) createCashMovement(c context.Context, createdBy uuid.UUID, createdByName string, toAdd int64, reason string) error {
 	latest, err := s.DBackend.GetLatestCashMovement(c)
 	if err != nil {
 		return err
@@ -91,12 +91,8 @@ func (s *Server) CreateCashMovement(c echo.Context) error {
 	}
 
 	logrus.WithField("amount", params.Amount).WithField("reason", params.Reason).WithField("by", admin.Name()).Info("Cash movement created")
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
-		if err := s.createCashMovement(ctx, admin.Id, admin.Name(), params.Amount, params.Reason); err != nil {
-			return nil, err
-		}
-
-		return nil, nil
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
+		return s.createCashMovement(ctx, admin.Id, admin.Name(), params.Amount, params.Reason)
 	})
 	if err != nil {
 		return Error500(c)

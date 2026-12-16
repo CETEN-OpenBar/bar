@@ -2,16 +2,17 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
 	"bar/internal/storage"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func PostItem403(c echo.Context, message string) error {
@@ -79,7 +80,7 @@ func (s *Server) PostItem(c echo.Context, categoryId autogen.UUID) error {
 		for i, menuItem := range *p.MenuItems {
 			item, err := s.DBackend.GetItem(c.Request().Context(), menuItem.Id.String())
 			if err != nil {
-				if err == mongo.ErrNoDocuments {
+				if errors.Is(err, db.ErrNotFound) {
 					return PostItem400(c, "Item in menu does not exist")
 				}
 				logrus.Error(err)
@@ -97,7 +98,7 @@ func (s *Server) PostItem(c echo.Context, categoryId autogen.UUID) error {
 		for i, menuCategory := range *p.MenuCategories {
 			cat, err := s.DBackend.GetCategory(c.Request().Context(), menuCategory.Id.String())
 			if err != nil {
-				if err == mongo.ErrNoDocuments {
+				if errors.Is(err, db.ErrNotFound) {
 					return PostItem400(c, "Category in menu does not exist")
 				}
 				logrus.Error(err)

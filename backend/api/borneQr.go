@@ -3,9 +3,11 @@ package api
 import (
 	"bar/autogen"
 	"bar/internal/config"
+	"bar/internal/db"
 	"bar/internal/models"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/color"
 	"net/http"
@@ -17,7 +19,6 @@ import (
 	"github.com/patrickmn/go-cache"
 	"github.com/sirupsen/logrus"
 	"github.com/skip2/go-qrcode"
-	"go.mongodb.org/mongo-driver/mongo"
 	"golang.org/x/oauth2"
 )
 
@@ -148,7 +149,7 @@ func (s *Server) CallbackQRAuth(c echo.Context, params autogen.CallbackParams, s
 
 	account, err := s.DBackend.GetAccountByGoogle(c.Request().Context(), usr.ID)
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		logrus.Error(err)

@@ -2,10 +2,11 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
+	"errors"
 
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (PATCH /account/pin)
@@ -55,7 +56,7 @@ func (s *Server) ResetAccountPin(c echo.Context, accountId autogen.UUID) error {
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)

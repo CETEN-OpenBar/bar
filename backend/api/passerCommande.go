@@ -2,14 +2,15 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
+	"context"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (POST /account/transactions)
@@ -55,7 +56,7 @@ func (s *Server) PostTransactions(c echo.Context) error {
 
 	logrus.WithField("transaction", transaction.Id.String()).WithField("account", account.Name()).Info("Creating transaction")
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		var transactionCost uint64
 		var fetchedItems = make(map[string]*models.Item)
 
@@ -64,18 +65,21 @@ func (s *Server) PostTransactions(c echo.Context) error {
 			_, ok := fetchedItems[potentialItem.ItemId.String()]
 			if !ok {
 				// Verify that item exists, can be bought, is in stock, and can be bought for that amount
-				item, err := s.DBackend.GetItem(c.Request().Context(), potentialItem.ItemId.String())
+				item, err := s.DBackend.GetItem(ctx, potentialItem.ItemId.String())
 				if err != nil {
-					if err == mongo.ErrNoDocuments {
-						return nil, ErrorItemNotFound(c)
+					if errors.Is(err, db.ErrNotFound) {
+						_ = ErrorItemNotFound(c)
+						return err
 					}
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 				fetchedItems[potentialItem.ItemId.String()] = item
 			} else {
 				logrus.WithField("account", account.Name()).Warn("Transaction has duplicate items")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("duplicate items")
 			}
 		}
 
@@ -85,35 +89,40 @@ func (s *Server) PostTransactions(c echo.Context) error {
 				continue
 			}
 			for _, menuItem := range *item.MenuItems {
-				mItem, err := s.DBackend.GetItem(c.Request().Context(), menuItem.Id.String())
+				mItem, err := s.DBackend.GetItem(ctx, menuItem.Id.String())
 				if err != nil {
-					if err == mongo.ErrNoDocuments {
-						return nil, ErrorItemNotFound(c)
+					if errors.Is(err, db.ErrNotFound) {
+						_ = ErrorItemNotFound(c)
+						return err
 					}
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 				fetchedItems[mItem.Id.String()] = mItem
 			}
 			if potentialItem.PickedCategoriesItems == nil && item.MenuCategories != nil && len(*item.MenuCategories) > 0 {
 				logrus.WithField("account", account.Name()).Warn("Transaction has no picked items for menu")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("no picked items for menu")
 			}
 			for _, pickedItem := range *potentialItem.PickedCategoriesItems {
-				mItem, err := s.DBackend.GetItem(c.Request().Context(), pickedItem.ItemId.String())
+				mItem, err := s.DBackend.GetItem(ctx, pickedItem.ItemId.String())
 				if err != nil {
-					if err == mongo.ErrNoDocuments {
-						return nil, ErrorItemNotFound(c)
+					if errors.Is(err, db.ErrNotFound) {
+						_ = ErrorItemNotFound(c)
+						return err
 					}
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 				fetchedItems[mItem.Id.String()] = mItem
 			}
 		}
 		// Finished filling up fetchedItems
 
-		// Check for menus in transaction first, add thos item without a price to the transaction
+		// Check for menus in transaction first, add those items without a price to the transaction
 		for _, potentialItem := range potentialTransaction.Items {
 			item := fetchedItems[potentialItem.ItemId.String()]
 
@@ -125,32 +134,38 @@ func (s *Server) PostTransactions(c echo.Context) error {
 
 			if item.AvailableFrom != nil && *item.AvailableFrom > t && item.AvailableUntil != nil && *item.AvailableUntil < t {
 				logrus.WithField("account", account.Name()).Warn("Menu is not available")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("menu not available")
 			}
 
 			for _, menuItem := range *item.MenuItems {
-				mItem, err := s.DBackend.GetItem(c.Request().Context(), menuItem.Id.String())
+				mItem, err := s.DBackend.GetItem(ctx, menuItem.Id.String())
 				if err != nil {
-					if err == mongo.ErrNoDocuments {
-						return nil, ErrorItemNotFound(c)
+					if errors.Is(err, db.ErrNotFound) {
+						_ = ErrorItemNotFound(c)
+						return err
 					}
 					logrus.Error(err)
-					return nil, Error500(c)
+					_ = Error500(c)
+					return err
 				}
 				fetchedItems[mItem.Id.String()] = mItem
 
 				if mItem.State == autogen.ItemNotBuyable {
 					logrus.WithField("account", account.Name()).Warn("Menu item is not buyable")
-					return nil, Error400(c)
+					_ = Error400(c)
+					return errors.New("menu item not buyable")
 				}
 				if mItem.AmountLeft < menuItem.Amount {
 					logrus.WithField("account", account.Name()).Warn("Menu item is not in stock")
-					return nil, Error400(c)
+					_ = Error400(c)
+					return errors.New("menu item not in stock")
 				}
 				if mItem.BuyLimit != nil {
 					if *item.BuyLimit < menuItem.Amount {
 						logrus.WithField("account", account.Name()).Warn("Menu item cannot be bought for that amount")
-						return nil, Error400(c)
+						_ = Error400(c)
+						return errors.New("menu item buy limit exceeded")
 					}
 				}
 				mItem.AmountLeft -= menuItem.Amount
@@ -170,7 +185,8 @@ func (s *Server) PostTransactions(c echo.Context) error {
 				}
 				if !found {
 					logrus.WithField("account", account.Name()).Warn("Menu item is not in menu category")
-					return nil, Error400(c)
+					_ = Error400(c)
+					return errors.New("menu item not in category")
 				}
 			}
 
@@ -186,7 +202,8 @@ func (s *Server) PostTransactions(c echo.Context) error {
 				}
 				if amountPicked > menuCategory.Amount {
 					logrus.WithField("account", account.Name()).Warn("Menu category is picked more than the amount")
-					return nil, Error400(c)
+					_ = Error400(c)
+					return errors.New("menu category pick limit exceeded")
 				}
 			}
 		}
@@ -196,16 +213,19 @@ func (s *Server) PostTransactions(c echo.Context) error {
 
 			if item.State == autogen.ItemNotBuyable {
 				logrus.WithField("account", account.Name()).Warn("Item is not buyable")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("item not buyable")
 			}
 			if item.AmountLeft < potentialItem.Amount {
 				logrus.WithField("account", account.Name()).Warn("Item is not in stock")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("item not in stock")
 			}
 			if item.BuyLimit != nil {
 				if *item.BuyLimit < potentialItem.Amount {
 					logrus.WithField("account", account.Name()).Warn("Item cannot be bought for that amount")
-					return nil, Error400(c)
+					_ = Error400(c)
+					return errors.New("item buy limit exceeded")
 				}
 			}
 
@@ -213,7 +233,8 @@ func (s *Server) PostTransactions(c echo.Context) error {
 
 			if item.AvailableFrom != nil && *item.AvailableFrom > t && item.AvailableUntil != nil && *item.AvailableUntil < t {
 				logrus.WithField("account", account.Name()).Warn("Item is not available")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("item not available")
 			}
 
 			var picked []autogen.TransactionItem
@@ -271,20 +292,21 @@ func (s *Server) PostTransactions(c echo.Context) error {
 		if account.Role != autogen.AccountGhost {
 			if account.Balance < 0 {
 				logrus.WithField("account", account.Name()).Warn("Account has not enough balance to order.")
-				return nil, Error400(c)
+				_ = Error400(c)
+				return errors.New("insufficient balance")
 			}
 		}
 
 		err = s.DBackend.CreateTransaction(ctx, transaction)
 		if err != nil {
 			logrus.Error(err)
-			return nil, errors.New("failed to create transaction")
+			return errors.New("failed to create transaction")
 		}
 
 		err = s.DBackend.UpdateAccount(ctx, account)
 		if err != nil {
 			logrus.Error(err)
-			return nil, errors.New("failed to update account")
+			return errors.New("failed to update account")
 		}
 
 		// update items
@@ -292,14 +314,17 @@ func (s *Server) PostTransactions(c echo.Context) error {
 			err = s.DBackend.UpdateItem(ctx, item)
 			if err != nil {
 				logrus.Error(err)
-				return nil, errors.New("failed to update item")
+				return errors.New("failed to update item")
 			}
 		}
 
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		logrus.Error(err)
+		if !c.Response().Committed {
+			return Error500(c)
+		}
 		return nil
 	}
 

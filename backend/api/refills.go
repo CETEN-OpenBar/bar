@@ -2,7 +2,9 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (GET /refills)
@@ -118,7 +119,7 @@ func (s *Server) GetAccountRefills(c echo.Context, accountId string, params auto
 		account, err = s.DBackend.GetAccount(c.Request().Context(), accountId)
 	}
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -174,7 +175,7 @@ func (s *Server) PostRefill(c echo.Context, accountId string, params autogen.Pos
 		account, err = s.DBackend.GetAccount(c.Request().Context(), accountId)
 	}
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -202,25 +203,25 @@ func (s *Server) PostRefill(c echo.Context, accountId string, params autogen.Pos
 
 	account.Balance += int64(params.Amount)
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		err := s.DBackend.CreateRefill(ctx, refill)
 		if err != nil {
-			return nil, errors.New("failed to create refill")
+			return errors.New("failed to create refill")
 		}
 
 		err = s.DBackend.UpdateAccount(ctx, account)
 		if err != nil {
-			return nil, errors.New("failed to update account")
+			return errors.New("failed to update account")
 		}
 
 		if params.Type == autogen.RefillCash {
 			err = s.createCashMovement(ctx, admin.Id, admin.Name(), int64(params.Amount), fmt.Sprintf("Recharge %s", refill.Id))
 			if err != nil {
-				return nil, errors.New("failed to create cash movement")
+				return errors.New("failed to create cash movement")
 			}
 		}
 
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		return Error500(c)
@@ -240,7 +241,7 @@ func (s *Server) PatchRefillId(c echo.Context, accountId autogen.UUID, refillId 
 
 	account, err := s.DBackend.GetAccount(c.Request().Context(), accountId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorAccNotFound(c)
 		}
 		return Error500(c)
@@ -248,7 +249,7 @@ func (s *Server) PatchRefillId(c echo.Context, accountId autogen.UUID, refillId 
 
 	refill, err := s.DBackend.GetRefill(c.Request().Context(), refillId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorRefillNotFound(c)
 		}
 		return Error500(c)
@@ -259,7 +260,7 @@ func (s *Server) PatchRefillId(c echo.Context, accountId autogen.UUID, refillId 
 		return Error400(c)
 	}
 
-	_, err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx mongo.SessionContext) (interface{}, error) {
+	err = s.DBackend.WithTransaction(c.Request().Context(), func(ctx context.Context) error {
 		if params.State != nil {
 			oldState := refill.State
 			refill.State = *params.State
@@ -276,7 +277,7 @@ func (s *Server) PatchRefillId(c echo.Context, accountId autogen.UUID, refillId 
 				if refill.Type == autogen.RefillCash {
 					err = s.createCashMovement(ctx, admin.Id, admin.Name(), -int64(refill.Amount), fmt.Sprintf("Annulation de recharge %s", refill.Id))
 					if err != nil {
-						return nil, errors.New("failed to create cash movement")
+						return errors.New("failed to create cash movement")
 					}
 				}
 			} else if oldState == autogen.RefillStateCanceled && *params.State == autogen.RefillStateValid {
@@ -286,7 +287,7 @@ func (s *Server) PatchRefillId(c echo.Context, accountId autogen.UUID, refillId 
 
 				err = s.createCashMovement(ctx, admin.Id, admin.Name(), int64(refill.Amount), fmt.Sprintf("Revalidation de recharge %s", refill.Id))
 				if err != nil {
-					return nil, errors.New("failed to create cash movement")
+					return errors.New("failed to create cash movement")
 				}
 			}
 		}
@@ -297,15 +298,15 @@ func (s *Server) PatchRefillId(c echo.Context, accountId autogen.UUID, refillId 
 
 		err := s.DBackend.UpdateRefill(ctx, refill)
 		if err != nil {
-			return nil, errors.New("failed to update refill")
+			return errors.New("failed to update refill")
 		}
 
 		err = s.DBackend.UpdateAccount(ctx, account)
 		if err != nil {
-			return nil, errors.New("failed to update account")
+			return errors.New("failed to update account")
 		}
 
-		return nil, nil
+		return nil
 	})
 	if err != nil {
 		return Error500(c)
@@ -325,7 +326,7 @@ func (s *Server) MarkDeleteRefill(c echo.Context, accountId autogen.UUID, refill
 
 	refill, err := s.DBackend.GetRefill(c.Request().Context(), refillId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorRefillNotFound(c)
 		}
 		return Error500(c)

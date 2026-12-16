@@ -10,6 +10,9 @@ services:
       - 9999:8080
     env_file:
       - backend/.env
+    depends_on:
+      postgres:
+        condition: service_healthy
     profiles:
       - "dev"
   frontend:
@@ -24,25 +27,22 @@ services:
     profiles:
       - "dev"
       - "frontend"
-  mongo:
-    image: mongo
+  postgres:
+    image: postgres:16-alpine
     restart: always
-    command: mongod --replSet rs0 --bind_ip_all
     ports:
-    - 27017:27017 # admin
+      - 5432:5432
     environment:
-      MONGO_INITDB_DATABASE: astralys
+      POSTGRES_USER: bar
+      POSTGRES_PASSWORD: bar
+      POSTGRES_DB: bar
     healthcheck:
-      test: |
-        test $$(mongosh --quiet --eval "try { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1' }] }).ok } catch (_) { rs.status().ok }") -eq 1
+      test: ["CMD-SHELL", "pg_isready -U bar -d bar"]
       interval: 3s
-      start_period: 3s
+      timeout: 5s
+      retries: 10
     volumes:
-      - ./data:/out
-  mongo-express:
-    image: mongo-express
-    restart: always
-    network_mode: host
-    environment:
-      ME_CONFIG_MONGODB_SERVER: 127.0.0.1
-      ME_CONFIG_MONGODB_PORT: 27017
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:

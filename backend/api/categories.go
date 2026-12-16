@@ -2,10 +2,12 @@ package api
 
 import (
 	"bar/autogen"
+	"bar/internal/db"
 	"bar/internal/models"
 	"bar/internal/storage"
 	"crypto/sha1"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/sirupsen/logrus"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // (GET /categories)
@@ -109,7 +110,7 @@ func (s *Server) MarkDeleteCategory(c echo.Context, categoryId autogen.UUID) err
 
 	_, err = s.DBackend.GetCategory(c.Request().Context(), categoryId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorCategoryNotFound(c)
 		}
 		logrus.Error(err)
@@ -137,7 +138,7 @@ func (s *Server) GetCategory(c echo.Context, categoryId autogen.UUID) error {
 
 	category, err := s.DBackend.GetCategory(c.Request().Context(), categoryId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorCategoryNotFound(c)
 		}
 		logrus.Error(err)
@@ -157,7 +158,7 @@ func (s *Server) PatchCategory(c echo.Context, categoryId autogen.UUID) error {
 
 	category, err := s.DBackend.GetCategory(c.Request().Context(), categoryId.String())
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
+		if errors.Is(err, db.ErrNotFound) {
 			return ErrorCategoryNotFound(c)
 		}
 		logrus.Error(err)
